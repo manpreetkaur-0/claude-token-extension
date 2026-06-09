@@ -6,6 +6,12 @@
 
   // Ordered selectors per platform — first visible match wins
   const PLATFORM_SELECTORS = {
+    'chatgpt.com': [
+      '#prompt-textarea',
+      'div[contenteditable="true"][data-lexical-editor]',
+      'div[contenteditable="true"]',
+      'textarea',
+    ],
     'chat.openai.com': [
       '#prompt-textarea',
       'div[contenteditable="true"][data-lexical-editor]',
@@ -21,6 +27,12 @@
     'grok.com': [
       'textarea',
       'div[contenteditable="true"]',
+    ],
+    'claude.ai': [
+      'div.ProseMirror[contenteditable="true"]',
+      '[data-testid="chat-input"] div[contenteditable="true"]',
+      'div[contenteditable="true"]',
+      'textarea',
     ],
   };
 
@@ -102,7 +114,7 @@
 
     banner.innerHTML =
       '<span style="font-size:18px;flex-shrink:0">⚡</span>' +
-      '<span>Claude context loaded — review the prompt below and hit Send</span>';
+      '<span>Conversation context loaded — review the prompt below and hit Send</span>';
 
     document.body.appendChild(banner);
     setTimeout(() => { banner.style.opacity = '0'; }, 5000);
@@ -135,9 +147,10 @@
     // Confirm we're on the intended platform
     const host = window.location.hostname;
     const targetHosts = {
-      chatgpt: 'chat.openai.com',
+      chatgpt: host.includes('chatgpt.com') ? 'chatgpt.com' : 'chat.openai.com',
       gemini:  'gemini.google.com',
       grok:    'grok.com',
+      claude:  'claude.ai',
     };
     if (handoff.target && !host.includes(targetHosts[handoff.target] || '')) return;
 

@@ -4,10 +4,28 @@
   'use strict';
 
   let conversationText = '';
-  let currentTokens = 0;
-  let currentTabId  = null;
+  let currentTokens    = 0;
+  let currentTabId     = null;
+  let currentPlatform  = null; // 'claude' | 'chatgpt' | 'gemini' | 'grok' | null
 
-  // ── Helpers ────────────────────────────────────────────────────────────────
+  // ── Platform metadata ───────────────────────────────────────────────────────
+  const PLATFORM_META = {
+    claude:  { name: 'Claude',  icon: '⚡' },
+    chatgpt: { name: 'ChatGPT', icon: '🤖' },
+    gemini:  { name: 'Gemini',  icon: '💎' },
+    grok:    { name: 'Grok',    icon: '𝕏' },
+  };
+
+  function detectPlatform(url) {
+    if (!url) return null;
+    if (url.includes('claude.ai'))          return 'claude';
+    if (url.includes('chat.openai.com') || url.includes('chatgpt.com')) return 'chatgpt';
+    if (url.includes('gemini.google.com'))  return 'gemini';
+    if (url.includes('grok.com'))           return 'grok';
+    return null;
+  }
+
+  // ── Helpers ─────────────────────────────────────────────────────────────────
   function fmtNumber(n) {
     if (n == null) return '—';
     if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
@@ -29,7 +47,26 @@
     return ['fill-green', 'num-green'];
   }
 
-  // ── Render ─────────────────────────────────────────────────────────────────
+  // ── Show full UI on all platforms (same appearance as Claude.ai) ────────────
+  function applyPlatformLayout(_platform) {
+    document.getElementById('metersSection').style.display   = '';
+    document.getElementById('statsGrid').style.display       = '';
+    document.getElementById('capSection').style.display      = '';
+    document.getElementById('fetchSection').style.display    = '';
+    document.getElementById('platformSection').style.display = 'none';
+    document.getElementById('scopeRow').style.display        = '';
+    document.getElementById('modelPill').style.display       = '';
+    document.getElementById('resetBtn').style.display        = '';
+  }
+
+  // Hide the button for the platform the user is currently on
+  function updateHandoffButtons(platform) {
+    document.querySelectorAll('.handoff-btn').forEach(btn => {
+      btn.style.display = btn.dataset.target === platform ? 'none' : '';
+    });
+  }
+
+  // ── Render (Claude-only state) ───────────────────────────────────────────────
   function render(state) {
     if (!state) return;
 
@@ -39,25 +76,19 @@
     const pct = Math.min(state.sessionUsedPct || 0, 100);
     const [barClass, numClass] = pctClass(pct);
 
-    // Model pill
     document.getElementById('modelPill').textContent = state.model || 'sonnet';
 
-    // Session usage bar
     document.getElementById('usagePct').textContent = pct + '%';
     const bar = document.getElementById('usageBar');
     bar.style.width = pct + '%';
     bar.className = 'progress-fill ' + barClass;
 
-    // Stats
     document.getElementById('tokenCount').textContent = fmtNumber(state.tokenCount);
     document.getElementById('msgsLeft').textContent   = fmtNumber(state.messagesLeft);
     document.getElementById('resetTime').textContent  = fmtMinutes(state.resetMinutes);
 
-    // Messages left colour
-    const msgsEl = document.getElementById('msgsLeft');
-    msgsEl.className = 'stat-num ' + numClass;
+    document.getElementById('msgsLeft').className = 'stat-num ' + numClass;
 
-    // Project name
     const projEl = document.getElementById('projectName');
     if (state.projectName) {
       projEl.innerHTML = 'Project: <span>' + state.projectName + '</span>';
@@ -65,12 +96,10 @@
       projEl.textContent = 'No project detected';
     }
 
-    // Cap input pre-fill
     if (state.projectCap) {
       document.getElementById('capInput').value = state.projectCap;
     }
 
-    // Cap warning
     renderCapWarning(state.tokenCount, state.projectCap);
   }
 
@@ -90,29 +119,45 @@
     }
   }
 
-  // ── Load state ─────────────────────────────────────────────────────────────
+  // ── Load state — works for any platform ─────────────────────────────────────
   function loadState() {
-    // First try background cache
-    chrome.runtime.sendMessage({ type: 'GET_LATEST_STATE' }, (state) => {
-      if (state && state.tokenCount != null) {
-        render(state);
-      }
-    });
-
-    // Also ask content script directly
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const tab = tabs[0];
-      if (!tab || !tab.url?.includes('claude.ai')) return;
-      chrome.tabs.sendMessage(tab.id, { type: 'GET_STATE' }, () => {});
+      if (!tab) return;
+
+      currentTabId     = tab.id;
+      currentPlatform  = detectPlatform(tab.url);
+
+      applyPlatformLayout(currentPlatform);
+      updateHandoffButtons(currentPlatform);
+
+      if (currentPlatform === 'claude') {
+        // Ask background for cached state, then also prod content.js directly
+        chrome.runtime.sendMessage({ type: 'GET_LATEST_STATE' }, (state) => {
+          if (state && state.tokenCount != null) render(state);
+        });
+        chrome.tabs.sendMessage(tab.id, { type: 'GET_STATE' }, () => {});
+
+      } else if (currentPlatform) {
+        // Ask platform-content.js for the current conversation
+        chrome.tabs.sendMessage(tab.id, { type: 'GET_PLATFORM_STATE' }, (response) => {
+          if (chrome.runtime.lastError || !response) return;
+          conversationText = response.conversationText || '';
+          const badge = response.messageCount > 0
+            ? `${response.messageCount} msgs`
+            : 'No messages yet';
+          document.getElementById('msgCountBadge').textContent = badge;
+        });
+      }
     });
   }
 
-  // Listen for updates pushed from background
+  // Push updates from background while popup is open
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.type === 'STATE_UPDATE') render(msg.payload);
+    if (msg.type === 'STATE_UPDATE' && currentPlatform === 'claude') render(msg.payload);
   });
 
-  // ── Buttons ────────────────────────────────────────────────────────────────
+  // ── Buttons (Claude-specific) ────────────────────────────────────────────────
   document.getElementById('setCapBtn').addEventListener('click', () => {
     const val = parseInt(document.getElementById('capInput').value);
     if (!val || val < 100) return;
@@ -140,14 +185,27 @@
     });
   });
 
-  // Handoff buttons
+  // ── Handoff buttons (all platforms) ─────────────────────────────────────────
   document.querySelectorAll('.handoff-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const target = btn.dataset.target;
       const scope  = document.getElementById('handoffScope').value;
 
-      // For 'last10', trim in-memory text to last 10 messages (no DB needed)
       let baseText = conversationText || '';
+
+      // For non-Claude platforms, re-fetch conversation text fresh before sending
+      if (currentPlatform !== 'claude' && currentTabId) {
+        await new Promise(resolve => {
+          chrome.tabs.sendMessage(currentTabId, { type: 'GET_PLATFORM_STATE' }, (response) => {
+            if (!chrome.runtime.lastError && response) {
+              baseText = response.conversationText || '';
+            }
+            resolve();
+          });
+        });
+      }
+
+      // Trim to last 10 messages when scope is 'last10'
       if (scope === 'last10' && baseText.trim().length > 0) {
         const parts = baseText.split('\n\n---\n\n');
         baseText = parts.slice(-10).join('\n\n---\n\n');
@@ -158,24 +216,23 @@
         return;
       }
 
-      // Copy in-memory text as clipboard fallback (in case auto-inject fails)
       const clipText = baseText.trim().length > 20
-        ? 'Here is my conversation with Claude. Please continue from where it left off:\n\n' + baseText
+        ? `Here is my conversation from ${PLATFORM_META[currentPlatform]?.name || 'Claude'}. Please continue from where it left off:\n\n` + baseText
         : '';
       if (clipText) {
         try { await navigator.clipboard.writeText(clipText); } catch (_) {}
       }
 
-      showHandoffMsg('⚡ Opening ' + target + '… context will be auto-injected.', 'ok');
+      showHandoffMsg('⚡ Opening ' + (PLATFORM_META[target]?.name || target) + '… context will be auto-injected.', 'ok');
 
       setTimeout(() => {
-        // background.js will fetch from DB for 'full' and 'all' scopes
         chrome.runtime.sendMessage({
-          type: 'HANDOFF',
+          type:           'HANDOFF',
           target,
-          text:  baseText,   // fallback if DB is empty
+          text:           baseText,
           scope,
-          tabId: currentTabId,
+          tabId:          currentTabId,
+          sourcePlatform: currentPlatform,
         });
       }, 400);
     });
@@ -198,7 +255,7 @@
     setTimeout(() => { el.style.display = 'none'; }, 4000);
   }
 
-  // ── Fetch All History ──────────────────────────────────────────────────────
+  // ── Fetch All History (Claude-only) ──────────────────────────────────────────
   document.getElementById('fetchHistoryBtn').addEventListener('click', () => {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const tab = tabs[0];
@@ -244,13 +301,35 @@
     }
   });
 
-  // ── Init ───────────────────────────────────────────────────────────────────
-  // Capture active tab ID once on open (used for DB-backed scopes on handoff)
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (tabs[0]) currentTabId = tabs[0].id;
-  });
+  // ── Backend status ───────────────────────────────────────────────────────────
+  function renderBackendStatus(online) {
+    const dot   = document.getElementById('backendDot');
+    const label = document.getElementById('backendLabel');
+    dot.className = 'backend-dot ' + (online ? 'online' : 'offline');
+    if (online) {
+      label.innerHTML = '<strong>Connected</strong> — syncing to localhost:3001';
+    } else {
+      label.innerHTML = '<strong>Offline</strong> — using IndexedDB only';
+    }
+  }
 
+  function checkBackendStatus() {
+    const label = document.getElementById('backendLabel');
+    label.innerHTML = 'Checking…';
+    document.getElementById('backendDot').className = 'backend-dot';
+    chrome.runtime.sendMessage({ type: 'GET_BACKEND_STATUS' }, (resp) => {
+      if (chrome.runtime.lastError || !resp) return;
+      renderBackendStatus(resp.online);
+    });
+  }
+
+  document.getElementById('backendCheckBtn').addEventListener('click', checkBackendStatus);
+
+  // Check backend status on popup open
+  checkBackendStatus();
+
+  // ── Init ─────────────────────────────────────────────────────────────────────
   loadState();
-  // Refresh every 3 seconds while popup is open
-  setInterval(loadState, 3000);
+  // Refresh every 3 seconds while popup is open (Claude state only; other platforms refresh on button click)
+  setInterval(() => { if (currentPlatform === 'claude') loadState(); }, 3000);
 })();

@@ -7,8 +7,10 @@
   "host_permissions": [
     "https://claude.ai/*",
     "https://chat.openai.com/*",
+    "https://chatgpt.com/*",
     "https://gemini.google.com/*",
-    "https://grok.com/*"
+    "https://grok.com/*",
+    "http://localhost:3001/*"
   ],
   "action": {
     "default_popup": "popup/popup.html",
@@ -34,9 +36,15 @@
     {
       "matches": [
         "https://chat.openai.com/*",
+        "https://chatgpt.com/*",
         "https://gemini.google.com/*",
         "https://grok.com/*"
       ],
+      "js": ["injector.js", "platform-content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://claude.ai/*"],
       "js": ["injector.js"],
       "run_at": "document_idle"
     }

@@ -2,6 +2,68 @@
 
 let latestState = {};
 
+// ── Optional PostgreSQL backend sync ─────────────────────────────────────────
+// The backend is purely additive — IndexedDB remains the primary store.
+// If the server isn't running, everything works exactly as before.
+
+const BACKEND_URL   = 'http://localhost:3001';
+let backendOnline   = false;   // flips true when health check succeeds
+let backendChecking = false;
+
+async function checkBackendHealth() {
+  if (backendChecking) return;
+  backendChecking = true;
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/health`, {
+      signal: AbortSignal.timeout(1500),
+    });
+    const data = await res.json();
+    backendOnline = data.ok === true;
+  } catch (_) {
+    backendOnline = false;
+  } finally {
+    backendChecking = false;
+  }
+}
+
+async function backendSyncMessage(sessionId, platform, role, text) {
+  if (!backendOnline) return;
+  try {
+    await fetch(`${BACKEND_URL}/api/messages`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, platform: platform || 'claude', role, text, timestamp: Date.now() }),
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch (_) {
+    backendOnline = false; // server went away — stop trying until next health check
+  }
+}
+
+async function backendSyncConversation(conv) {
+  if (!backendOnline) return;
+  try {
+    await fetch(`${BACKEND_URL}/api/conversations`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        conversationId:   conv.conversationId,
+        platform:         'claude',
+        conversationName: conv.conversationName,
+        createdAt:        conv.createdAt,
+        messages:         conv.messages,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (_) {
+    backendOnline = false;
+  }
+}
+
+// Check health on startup and every 30 seconds
+checkBackendHealth();
+setInterval(checkBackendHealth, 30_000);
+
 // ── IndexedDB Chat History ────────────────────────────────────────────────────
 const DB_NAME    = 'TokenMeterHistory';
 const DB_VERSION = 2;
@@ -114,6 +176,8 @@ async function appendMessageToDB(tabId, role, text) {
     session.messages.push({ role, text, timestamp: Date.now() });
     session.lastUpdated = Date.now();
     await dbPut(session);
+    // Fire-and-forget sync to PostgreSQL backend (no-op when server is offline)
+    backendSyncMessage(sid, session.platform || 'claude', role, text);
   } catch (e) {
     console.warn('[TokenMeter] DB write error:', e);
   }
@@ -186,6 +250,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'GET_BACKEND_STATUS') {
+    // Re-check then reply so the popup always gets a fresh reading
+    checkBackendHealth().then(() => {
+      sendResponse({ online: backendOnline, url: BACKEND_URL });
+    });
+    return true;
+  }
+
   // Save a message to DB (sent by content.js after each captured message)
   if (msg.type === 'SAVE_MESSAGE') {
     if (tabId) appendMessageToDB(tabId, msg.role, msg.text);
@@ -198,12 +270,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   // Save a fully-fetched historical conversation
   if (msg.type === 'SAVE_HISTORICAL_CONVERSATION') {
-    dbSaveHistorical({
+    const conv = {
       conversationId:   msg.conversationId,
       conversationName: msg.conversationName,
       createdAt:        msg.createdAt,
       messages:         msg.messages,
-    }).catch(e => console.warn('[TokenMeter] historical DB write error:', e));
+    };
+    dbSaveHistorical(conv).catch(e => console.warn('[TokenMeter] historical DB write error:', e));
+    backendSyncConversation(conv);
   }
 
   // Forward fetch progress to popup (if open)
@@ -212,20 +286,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'HANDOFF') {
-    const { target, text, scope, tabId: msgTabId } = msg;
+    const { target, text, scope, tabId: msgTabId, sourcePlatform } = msg;
     const urls = {
       chatgpt: 'https://chat.openai.com/',
       gemini:  'https://gemini.google.com/app',
       grok:    'https://grok.com/',
+      claude:  'https://claude.ai/new',
     };
     const url = urls[target];
     if (!url) return;
+
+    const platformNames = {
+      claude:  'Claude',
+      chatgpt: 'ChatGPT',
+      gemini:  'Gemini',
+      grok:    'Grok',
+    };
+    const srcName = platformNames[sourcePlatform] || 'Claude';
 
     const resolvedTabId = msgTabId || tabId;
 
     const doHandoff = (finalText) => {
       const payload = finalText && finalText.trim().length > 20
-        ? 'Here is my conversation with Claude. Please continue from where it left off:\n\n' + finalText
+        ? `Here is my conversation from ${srcName}. Please continue from where it left off:\n\n` + finalText
         : null;
       if (payload) {
         chrome.storage.local.set({

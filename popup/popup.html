@@ -199,6 +199,40 @@
     color: var(--red);
   }
 
+  /* ── Platform indicator (shown when not on Claude) ── */
+  .platform-indicator {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+  }
+  .platform-indicator-icon {
+    font-size: 22px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .platform-indicator-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .platform-indicator-sub {
+    font-size: 10px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+  .msg-count-badge {
+    margin-left: auto;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent2);
+    white-space: nowrap;
+  }
+
   /* ── History scope selector ── */
   .scope-row {
     display: flex;
@@ -230,10 +264,10 @@
   .scope-select:focus { border-color: var(--accent); }
   .scope-select option { background: var(--surface); }
 
-  /* ── Handoff ── */
+  /* ── Handoff buttons — 2×2 grid ── */
   .handoff-btns {
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: 1fr 1fr;
     gap: 7px;
   }
   .handoff-btn {
@@ -306,6 +340,35 @@
     background: linear-gradient(135deg, var(--accent), var(--accent2));
     color: #fff; flex: 1;
   }
+
+  /* ── Backend status ── */
+  .backend-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .backend-dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--muted);
+    transition: background 0.3s;
+  }
+  .backend-dot.online  { background: var(--green); }
+  .backend-dot.offline { background: var(--red); }
+  .backend-label {
+    font-size: 11px;
+    color: var(--muted);
+    flex: 1;
+  }
+  .backend-label strong { color: var(--text); font-weight: 700; }
+  .btn-backend-check {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 10px;
+    padding: 4px 10px;
+  }
 </style>
 </head>
 <body>
@@ -319,8 +382,8 @@
   <div class="model-pill" id="modelPill">sonnet</div>
 </div>
 
-<!-- Session usage meter -->
-<div class="meters">
+<!-- Session usage meter (Claude-only) -->
+<div class="meters" id="metersSection">
   <div class="meter-row">
     <span class="meter-label"><span class="live-dot"></span>Session Usage</span>
     <span class="meter-value" id="usagePct">0%</span>
@@ -330,8 +393,8 @@
   </div>
 </div>
 
-<!-- Stats grid -->
-<div class="stats-grid">
+<!-- Stats grid (Claude-only) -->
+<div class="stats-grid" id="statsGrid">
   <div class="stat-card">
     <div class="stat-num num-purple" id="tokenCount">0</div>
     <div class="stat-lbl">Tokens</div>
@@ -346,8 +409,8 @@
   </div>
 </div>
 
-<!-- Project Cap -->
-<div class="section">
+<!-- Project Cap (Claude-only) -->
+<div class="section" id="capSection">
   <div class="section-title">📁 Project Cap</div>
   <div class="cap-row">
     <input class="cap-input" id="capInput" type="number" placeholder="e.g. 50000 tokens" min="1000" step="1000">
@@ -357,10 +420,23 @@
   <div class="cap-warning" id="capWarning"></div>
 </div>
 
+<!-- Platform indicator (shown when not on Claude) -->
+<div class="section" id="platformSection" style="display:none">
+  <div class="section-title">🌐 Current Tool</div>
+  <div class="platform-indicator">
+    <div class="platform-indicator-icon" id="platformIcon">🤖</div>
+    <div>
+      <div class="platform-indicator-name" id="platformNameEl">ChatGPT</div>
+      <div class="platform-indicator-sub">Switch your conversation to another AI</div>
+    </div>
+    <div class="msg-count-badge" id="msgCountBadge"></div>
+  </div>
+</div>
+
 <!-- Cross-LLM Handoff -->
-<div class="section">
+<div class="section" id="handoffSection">
   <div class="section-title">🔀 Continue In</div>
-  <div class="scope-row">
+  <div class="scope-row" id="scopeRow">
     <span class="scope-label">Include:</span>
     <select id="handoffScope" class="scope-select">
       <option value="current">Current session (live)</option>
@@ -371,6 +447,10 @@
     </select>
   </div>
   <div class="handoff-btns">
+    <div class="handoff-btn" data-target="claude">
+      <div class="handoff-icon">⚡</div>
+      <div class="handoff-name">Claude</div>
+    </div>
     <div class="handoff-btn" data-target="chatgpt">
       <div class="handoff-icon">🤖</div>
       <div class="handoff-name">ChatGPT</div>
@@ -386,8 +466,8 @@
   </div>
 </div>
 
-<!-- Fetch All History -->
-<div class="section">
+<!-- Fetch All History (Claude-only) -->
+<div class="section" id="fetchSection">
   <div class="section-title">📥 Fetch All History</div>
   <div class="fetch-row">
     <button class="btn btn-fetch" id="fetchHistoryBtn">Fetch from Claude.ai</button>
@@ -397,6 +477,16 @@
     <div class="fetch-progress-track">
       <div class="fetch-progress-fill" id="fetchProgressFill"></div>
     </div>
+  </div>
+</div>
+
+<!-- Backend status -->
+<div class="section" id="backendSection">
+  <div class="section-title">🗄️ PostgreSQL Backend</div>
+  <div class="backend-row">
+    <div class="backend-dot" id="backendDot"></div>
+    <div class="backend-label" id="backendLabel">Checking…</div>
+    <button class="btn btn-backend-check" id="backendCheckBtn">Check</button>
   </div>
 </div>
 
